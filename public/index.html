@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LeadMachine</title>
+<style>
+:root{--bg:#f2f5f7;--surface:#fff;--ink:#14202b;--mute:#5b6b79;--line:#d8dee4;--accent:#0f6b6b;--accent-ink:#fff;--hot:#d1344b;--warm:#c98a00;--cold:#7a8794;--sel:#e3f1f0}
+@media(prefers-color-scheme:dark){:root{--bg:#0e151b;--surface:#16202a;--ink:#e6edf3;--mute:#93a3b1;--line:#27343f;--accent:#4cc3b5;--accent-ink:#06201d;--hot:#ff6b81;--warm:#e6b030;--cold:#8a97a3;--sel:#173431}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+a{color:var(--accent)}
+.hide{display:none!important}
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 20px;background:var(--surface);border-bottom:1px solid var(--line)}
+header h1{font-size:18px;margin:0;flex:1;letter-spacing:-.01em}
+.btn{border:1px solid var(--line);background:var(--surface);padding:8px 14px;border-radius:6px;cursor:pointer}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+.btn:disabled{opacity:.6;cursor:wait}
+main{max-width:1280px;margin:0 auto;padding:20px}
+.kpis{display:grid;grid-template-columns:2fr repeat(4,1fr);gap:12px}
+.kpi,.panel{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+.kpi b{display:block;font-size:28px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.1}
+.kpi span{color:var(--mute);font-size:13px}
+.kpi.hero{border-color:var(--accent);box-shadow:inset 4px 0 0 var(--accent)}
+.kpi.hero b{font-size:44px;color:var(--accent)}
+.charts{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+.panel h3{margin:0 0 10px;font-size:14px}
+.src{display:grid;grid-template-columns:110px 1fr 36px;gap:8px;align-items:center;width:100%;border:0;background:none;padding:3px 0;cursor:pointer;text-align:left}
+.src i{display:block;height:10px;background:var(--accent);border-radius:2px;min-width:2px}
+.src[aria-pressed=true] span:first-child{font-weight:700}
+.src em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;color:var(--mute)}
+.days{display:flex;align-items:flex-end;gap:4px;height:96px}
+.days div{flex:1;background:var(--accent);border-radius:2px 2px 0 0;min-height:2px;opacity:.85}
+.dl{display:flex;justify-content:space-between;color:var(--mute);font-size:12px;margin-top:4px}
+.pipe{display:flex;border:1px solid var(--line);border-radius:8px;overflow-x:auto;background:var(--surface)}
+.pipe button{flex:1 0 96px;border:0;border-right:1px solid var(--line);background:none;padding:12px 10px;text-align:left;cursor:pointer}
+.pipe button:last-child{border-right:0}
+.pipe b{display:block;font-size:24px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.pipe span{color:var(--mute);font-size:13px}
+.pipe button[aria-pressed=true]{background:var(--sel);box-shadow:inset 0 -3px 0 var(--accent)}
+.bar{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0;align-items:center}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:var(--surface);padding:6px 12px;border-radius:99px;cursor:pointer}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.bar select,.bar input{padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+.bar input{flex:1;min-width:160px}
+.tw{background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow-x:auto;scrollbar-width:thin}
+table{border-collapse:collapse;width:100%;min-width:1100px}
+th{text-align:left;font-size:12px;font-weight:600;color:var(--mute);padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
+tr[data-id]{cursor:pointer}
+tr[data-id]:hover td{background:var(--sel)}
+tr:last-child td{border-bottom:0}
+td:first-child{box-shadow:inset 4px 0 0 var(--c,var(--cold));font-weight:700;font-size:17px;font-variant-numeric:tabular-nums}
+.l-hot{--c:var(--hot)}.l-warm{--c:var(--warm)}
+.role{max-width:300px;overflow:hidden;text-overflow:ellipsis;color:var(--mute)}
+.co{font-weight:600;max-width:200px;overflow:hidden;text-overflow:ellipsis}
+.pill{border:1px solid var(--line);border-radius:99px;padding:1px 9px}
+.late{color:var(--hot);font-weight:600}
+.sub{display:block;color:var(--mute);font-size:12px}
+.none{color:var(--mute)}
+.empty{padding:40px 20px;text-align:center;color:var(--mute)}
+.drawer{position:fixed;inset:0 0 0 auto;width:min(500px,100%);background:var(--surface);border-left:1px solid var(--line);padding:20px;overflow:auto;transform:translateX(100%);transition:transform .2s;z-index:5}
+.drawer.open{transform:none}
+@media(prefers-reduced-motion:reduce){.drawer{transition:none}}
+.drawer h2{margin:0 0 4px;font-size:20px}
+.drawer .desc{white-space:pre-wrap;color:var(--mute);font-size:14px;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:10px;margin:12px 0}
+.drawer label{display:block;margin:12px 0 4px;font-weight:600;font-size:13px}
+.drawer select,.drawer input,.drawer textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.drawer textarea{min-height:90px;resize:vertical}
+.acts{display:flex;gap:8px;margin-top:16px}
+.login{max-width:380px;margin:12vh auto;padding:24px;background:var(--surface);border:1px solid var(--line);border-radius:8px}
+.login h1{margin:0 0 6px;font-size:22px}.login p{color:var(--mute);margin:0 0 14px}
+.login input{width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);margin-bottom:12px}
+.err{color:var(--hot)!important;font-size:14px}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:6px;z-index:9;max-width:90vw}
+@media(max-width:900px){.kpis{grid-template-columns:1fr 1fr}.kpi.hero{grid-column:1/-1}.charts{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<section id="login" class="login hide">
+  <h1>LeadMachine</h1>
+  <p>Paste your admin token to open the lead desk.</p>
+  <p id="lerr" class="err hide"></p>
+  <input id="tok" type="password" placeholder="Admin token" autocomplete="off">
+  <button class="btn primary" id="signin">Sign in</button>
+</section>
+
+<div id="app" class="hide">
+  <header>
+    <h1>LeadMachine</h1>
+    <button class="btn primary" id="collect">Collect new leads</button>
+    <button class="btn" id="rescan" title="Clean text and re-read emails, budgets and scores for all saved leads">Re-scan leads</button>
+    <button class="btn" id="signout">Sign out</button>
+  </header>
+  <main>
+    <div class="kpis" id="kpis"></div>
+    <div class="charts">
+      <div class="panel"><h3>Where leads come from (click to filter)</h3><div id="srcs"></div></div>
+      <div class="panel"><h3>New leads, last 14 days</h3><div class="days" id="days"></div><div class="dl" id="dl"></div></div>
+    </div>
+    <div class="pipe" id="pipe"></div>
+    <div class="bar">
+      <div class="chips" id="chips"></div>
+      <select id="f-source" aria-label="Source"></select>
+      <select id="f-budget" aria-label="Budget">
+        <option value="">Any budget</option><option value="any">Budget mentioned</option>
+        <option value="50000">$50k+ per year</option><option value="100000">$100k+ per year</option><option value="150000">$150k+ per year</option>
+      </select>
+      <select id="f-contact" aria-label="Contact"><option value="">Any contact</option><option value="1">Has email</option></select>
+      <input id="q" type="search" placeholder="Search company or role" aria-label="Search leads">
+    </div>
+    <div class="tw" id="list"></div>
+  </main>
+  <aside class="drawer" id="drawer" aria-label="Lead details"></aside>
+</div>
+<div id="toast" class="hide" role="status"></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const STAT=["new","contacted","replied","meeting","proposal","won","lost"];
+const LAB=["hot","warm","cold"];
+const SRC={remotive:"Remotive",remoteok:"RemoteOK",arbeitnow:"Arbeitnow",jobicy:"Jobicy",hn_hiring:"HN Who's hiring"};
+const S={status:"",label:"",source:"",budget:"",contact:"",q:"",leads:[],open:null,stats:{}};
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const dec1=s=>{const t=document.createElement("textarea");t.innerHTML=String(s??"");return t.value};
+const x=s=>esc(dec1(dec1(s)));            // decode HTML entities, then escape for safe display
+const cap=s=>s[0].toUpperCase()+s.slice(1);
+const sname=s=>SRC[s]||s;
+const money=n=>n>=1e6?"$"+(n/1e6).toFixed(1)+"M":n>=1e3?"$"+Math.round(n/1e3)+"k":"$"+Math.round(n);
+const tok=()=>localStorage.getItem("lm_token");
+function toast(m){const t=$("#toast");t.textContent=m;t.classList.remove("hide");clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.add("hide"),4000)}
+async function api(p,o={}){
+  const r=await fetch(p,{...o,headers:{Authorization:"Bearer "+tok(),"Content-Type":"application/json"}});
+  if(r.status===401){signout("That token was not accepted. Check it and try again.");throw new Error("unauthorized")}
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error||d.message||"Request failed ("+r.status+")");
+  return d;
+}
+function showLogin(msg){$("#app").classList.add("hide");$("#login").classList.remove("hide");const e=$("#lerr");e.textContent=msg||"";e.classList.toggle("hide",!msg)}
+function signout(msg){localStorage.removeItem("lm_token");showLogin(msg)}
+const refresh=()=>Promise.all([loadStats(),loadLeads()]).catch(e=>toast(e.message));
+async function start(){
+  if(!tok())return showLogin();
+  $("#login").classList.add("hide");$("#app").classList.remove("hide");await refresh();
+}
+async function loadStats(){S.stats=await api("/api/stats");renderStats()}
+async function loadLeads(){
+  const p=new URLSearchParams({limit:200});
+  if(S.status)p.set("status",S.status);if(S.label)p.set("label",S.label);
+  if(S.source)p.set("source",S.source);if(S.budget)p.set("budget",S.budget);if(S.contact)p.set("has_email","1");
+  S.leads=await api("/api/leads?"+p);renderList();
+}
+function renderStats(){
+  const st=S.stats,sts=st.statuses||{},lb=st.labels||{},bs=st.by_source||{};
+  $("#kpis").innerHTML=`<div class="kpi hero"><b>${money(st.budget_open||0)}</b><span>Budget in play: yearly pay or budget stated by open hot and warm leads (approximate, in USD)</span></div>
+  <div class="kpi"><b>${st.total||0}</b><span>Total leads</span></div>
+  <div class="kpi"><b>${lb.hot||0}</b><span>Hot leads</span></div>
+  <div class="kpi"><b>${st.with_email||0}</b><span>With an email</span></div>
+  <div class="kpi"><b>${sts.won||0}</b><span>Won</span></div>`;
+  const max=Math.max(1,...Object.values(bs));
+  $("#srcs").innerHTML=Object.entries(bs).sort((a,b)=>b[1]-a[1]).map(([k,c])=>`<button class="src" data-src="${esc(k)}" aria-pressed="${S.source===k}"><span>${esc(sname(k))}</span><i style="width:${c/max*100}%"></i><em>${c}</em></button>`).join("")||'<span class="none">No leads yet.</span>';
+  const days=st.by_day||[],dm=Math.max(1,...days.map(d=>d.c));
+  $("#days").innerHTML=days.map(d=>`<div style="height:${d.c/dm*100}%" title="${esc(d.d)}: ${d.c} new"></div>`).join("");
+  $("#dl").innerHTML=days.length?`<span>${esc(days[0].d.slice(5))}</span><span>${esc(days[days.length-1].d.slice(5))}</span>`:"";
+  $("#pipe").innerHTML=[["","All",st.total||0],...STAT.map(s=>[s,cap(s),sts[s]||0])].map(([k,n,c])=>`<button data-s="${k}" aria-pressed="${S.status===k}"><b>${c}</b><span>${n}</span></button>`).join("");
+  $("#chips").innerHTML=[["","Any score"],...LAB.map(l=>[l,cap(l)+(lb[l]!=null?" ("+lb[l]+")":"")])].map(([k,n])=>`<button class="chip" data-l="${k}" aria-pressed="${S.label===k}">${n}</button>`).join("");
+  $("#f-source").innerHTML='<option value="">All sources</option>'+Object.keys(bs).map(k=>`<option value="${esc(k)}" ${S.source===k?"selected":""}>${esc(sname(k))}</option>`).join("");
+}
+const days=d=>d?Math.floor((Date.now()-new Date(d))/864e5):null;
+function renderList(){
+  const q=S.q.toLowerCase();
+  const rows=S.leads.filter(l=>!q||dec1(l.company+" "+l.title).toLowerCase().includes(q));
+  if(!rows.length){$("#list").innerHTML='<div class="empty">No leads match these filters. Try another stage, score or source, or collect new leads.</div>';return}
+  const today=new Date().toISOString().slice(0,10);
+  $("#list").innerHTML=`<table><thead><tr><th>Score</th><th>Company</th><th>Role</th><th>Email</th><th>Budget</th><th>Source</th><th>Posted</th><th>Stage</th><th>Follow-up</th></tr></thead><tbody>`+rows.map(l=>{
+    const a=days(l.posted_at||l.created_at);
+    const late=l.next_follow_up&&l.next_follow_up<=today&&!["won","lost"].includes(l.status);
+    const em=l.email?`<a href="mailto:${esc(l.email)}">${esc(l.email)}</a>`:'<span class="none">-</span>';
+    const bd=l.budget_text?`${x(l.budget_text)}<span class="sub">about ${money(l.budget_usd)} a year</span>`:'<span class="none">-</span>';
+    return `<tr data-id="${l.id}" class="l-${esc(l.label)}" tabindex="0"><td>${l.score}</td><td><div class="co">${x(l.company)}</div></td><td><div class="role">${x(l.title)}</div></td><td>${em}</td><td>${bd}</td><td>${esc(sname(l.source))}</td><td>${a!=null?a+"d ago":"-"}</td><td><span class="pill">${esc(l.status)}</span></td><td>${l.next_follow_up?`<span class="${late?"late":""}">${esc(l.next_follow_up)}${late?" (due)":""}</span>`:'<span class="none">-</span>'}</td></tr>`}).join("")+"</tbody></table>";
+}
+function openLead(id){
+  const l=S.leads.find(v=>v.id===id);if(!l)return;S.open=l;
+  const link=/^https?:\/\//.test(l.url||"")?`<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">Open original post</a>`:"";
+  $("#drawer").innerHTML=`<h2>${x(l.company)}</h2><div>${x(l.title)}</div>
+  <div style="margin-top:6px;color:var(--mute);font-size:13px">Score ${l.score} (${esc(l.label)}) · ${esc(sname(l.source))} ${link?"· "+link:""}</div>
+  <div style="margin-top:8px">${l.email?`Email: <a href="mailto:${esc(l.email)}">${esc(l.email)}</a>`:'<span class="none">No email found in this post.</span>'}<br>${l.budget_text?`Budget: ${x(l.budget_text)} (about ${money(l.budget_usd)} a year)`:'<span class="none">No budget found in this post.</span>'}</div>
+  <div class="desc">${x(l.description)||"No description."}</div>
+  <label for="f-st">Stage</label><select id="f-st">${STAT.map(s=>`<option ${s===l.status?"selected":""}>${s}</option>`).join("")}</select>
+  <label for="f-fu">Follow up on</label><input id="f-fu" type="date" value="${esc(l.next_follow_up||"")}">
+  <label for="f-no">Notes</label><textarea id="f-no">${esc(l.notes)}</textarea>
+  <div class="acts"><button class="btn primary" id="save">Save changes</button><button class="btn" id="close">Close</button></div>`;
+  $("#drawer").classList.add("open");$("#f-st").focus();
+}
+const closeDrawer=()=>{$("#drawer").classList.remove("open");S.open=null};
+const apply=()=>{renderStats();loadLeads().catch(e=>toast(e.message))};
+document.addEventListener("click",async e=>{
+  if(e.target.closest("a"))return;
+  const t=e.target.closest("button, tr[data-id]");if(!t)return;
+  if(t.dataset.s!==undefined){S.status=t.dataset.s;apply()}
+  else if(t.dataset.l!==undefined){S.label=t.dataset.l;apply()}
+  else if(t.dataset.src){S.source=S.source===t.dataset.src?"":t.dataset.src;apply()}
+  else if(t.dataset.id)openLead(t.dataset.id);
+  else if(t.id==="close")closeDrawer();
+  else if(t.id==="save"&&S.open){
+    t.disabled=true;
+    try{
+      const body={status:$("#f-st").value,notes:$("#f-no").value};
+      if($("#f-fu").value)body.next_follow_up=$("#f-fu").value;
+      await api("/api/leads/"+S.open.id,{method:"PATCH",body:JSON.stringify(body)});
+      toast("Changes saved");closeDrawer();await refresh();
+    }catch(err){toast(err.message)}finally{t.disabled=false}
+  }
+});
+$("#f-source").onchange=e=>{S.source=e.target.value;apply()};
+$("#f-budget").onchange=e=>{S.budget=e.target.value;apply()};
+$("#f-contact").onchange=e=>{S.contact=e.target.value;apply()};
+$("#q").addEventListener("input",e=>{S.q=e.target.value;renderList()});
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closeDrawer();if(e.key==="Enter"&&e.target.matches("tr[data-id]"))openLead(e.target.dataset.id)});
+$("#signin").onclick=()=>{const v=$("#tok").value.trim();if(!v)return;localStorage.setItem("lm_token",v);$("#tok").value="";start()};
+$("#tok").addEventListener("keydown",e=>{if(e.key==="Enter")$("#signin").click()});
+$("#signout").onclick=()=>signout();
+async function job(btn,label,path,msg){
+  btn.disabled=true;btn.textContent=label;
+  try{const r=await api(path,{method:"POST"});toast(msg(r));setTimeout(refresh,8000);await refresh()}
+  catch(err){toast(err.message)}finally{btn.disabled=false;btn.textContent=btn.dataset.t}
+}
+for(const b of [$("#collect"),$("#rescan")])b.dataset.t=b.textContent;
+$("#collect").onclick=e=>job(e.currentTarget,"Collecting…","/api/collect",r=>`Found ${r.fetched} posts, ${r.new_leads} new.`+(r.errors.length?` ${r.errors.length} source(s) failed: ${r.errors[0].slice(0,80)}`:""));
+$("#rescan").onclick=e=>job(e.currentTarget,"Queued…","/api/reprocess",r=>`Re-scanning ${r.queued} leads. Numbers refresh in a few seconds.`);
+start();
+</script>
+</body>
+</html>

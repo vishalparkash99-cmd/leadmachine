@@ -1,0 +1,22 @@
+name = "leadmachine"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# Runs daily at 03:00 UTC (08:30 IST). Also keeps Supabase awake.
+[triggers]
+crons = ["0 3 * * *"]
+
+[[queues.producers]]
+binding = "LEAD_QUEUE"
+queue = "lead-queue"
+
+[[queues.consumers]]
+queue = "lead-queue"
+max_batch_size = 10     # keeps us under the free-plan subrequest limit
+max_batch_timeout = 5
+max_retries = 3
+
+# Serves the dashboard from /public. Only /api/* runs our Worker code.
+[assets]
+directory = "./public"
+run_worker_first = ["/api/*"]
