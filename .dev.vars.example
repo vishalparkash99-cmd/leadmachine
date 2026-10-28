@@ -1,3 +1,10 @@
 SUPABASE_URL=https://YOUR-PROJECT.supabase.co
 SUPABASE_SERVICE_KEY=your-service-role-key
 ADMIN_TOKEN=make-a-long-random-string
+SESSION_SECRET=another-long-random-string
+ALLOWED_ORIGINS=https://your-dashboard.example.com
+SCORING_CONFIG={"weights":{"buyingIntent":30,"serviceRelevance":20,"budgetIndicators":15,"urgency":10,"companyFit":10,"contactAvailability":5,"signalFreshness":10},"thresholds":{"hot":75,"warm":45},"freshnessHalfLifeDays":14}
+TARGET_SERVICES=[{"name":"AI engineering","patterns":["\\bai\\b","\\bllm\\b","machine learning","generative ai"],"industries":["technology","software"]}]
+TARGET_INDUSTRIES=technology,software,fintech
+ENRICHMENT_CONFIG={"enabled":false,"maxFetchBytes":200000,"timeoutMs":8000,"allowedHosts":[]}
+AI_CONFIG={"enabled":false,"provider":"workers-ai","model":"@cf/meta/llama-3.1-8b-instruct","timeoutMs":8000,"maxRetries":1}

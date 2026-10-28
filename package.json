@@ -1,14 +1,24 @@
 {
   "name": "leadmachine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev": "wrangler dev --test-scheduled",
+    "build": "wrangler deploy --dry-run --outdir dist",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "esbuild tests/*.test.ts --bundle --platform=node --format=esm --target=node22 --outdir=.tmp-test --external:node:* && node --test .tmp-test/*.test.js",
+    "check": "npm run typecheck && npm test && npm run build"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.5.0",
-    "wrangler": "^4.0.0"
+    "wrangler": "^4.169.1"
   }
 }

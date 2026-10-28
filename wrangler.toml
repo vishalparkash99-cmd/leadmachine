@@ -2,7 +2,10 @@ name = "leadmachine"
 main = "src/index.ts"
 compatibility_date = "2025-01-01"
 
-# Runs daily at 03:00 UTC (08:30 IST). Also keeps Supabase awake.
+[vars]
+PRIMARY_QUEUE_NAME = "lead-queue"
+DEAD_LETTER_QUEUE_NAME = "lead-queue-dlq"
+
 [triggers]
 crons = ["0 3 * * *"]
 
@@ -10,13 +13,21 @@ crons = ["0 3 * * *"]
 binding = "LEAD_QUEUE"
 queue = "lead-queue"
 
+[[queues.producers]]
+binding = "DLQ_QUEUE"
+queue = "lead-queue-dlq"
+
 [[queues.consumers]]
 queue = "lead-queue"
-max_batch_size = 10     # keeps us under the free-plan subrequest limit
+max_batch_size = 5
 max_batch_timeout = 5
 max_retries = 3
+dead_letter_queue = "lead-queue-dlq"
 
-# Serves the dashboard from /public. Only /api/* runs our Worker code.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
 [assets]
 directory = "./public"
 run_worker_first = ["/api/*"]
