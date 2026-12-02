@@ -30,6 +30,9 @@ Apply migrations in this order in the Supabase SQL editor:
 1. `supabase/schema.sql`
 2. `supabase/migration2.sql`
 3. `supabase/migration3.sql`
+4. `supabase/migration4.sql`
+
+`migration3.sql` and `migration4.sql` are additive. `migration4.sql` adds tenant-safe uniqueness, retry state, merge RPCs, privacy processing, and idempotency guards.
 
 `migration3.sql` is additive: it creates new tables/RPCs and adds nullable columns to `leads`. It does not delete existing lead data. The bootstrap tenant/user IDs are:
 
@@ -256,7 +259,7 @@ Live Supabase migration was not applied (no credentials available). Real Workers
 Cloudflare account with two queues, Supabase project with service_role key, `SESSION_SECRET`, optional Workers AI binding/KV namespaces. All optional AI/enrichment features are off by default.
 
 ### K. Deployment/migration
-Apply `schema.sql` → `migration2.sql` → `migration3.sql`; create queues; set secrets; run `npm run typecheck && npm test && npm run build && npm run deploy` with Node 22+.
+Apply `schema.sql` → `migration2.sql` → `migration3.sql` → `migration4.sql`; create queues and KV namespaces; set secrets; run `npm run typecheck && npm test && npm run build && npm run deploy` with Node 22+.
 
 ### L. Limitations/debt
 Workers cannot fully prevent DNS rebinding after validation. Contact verification remains `publicly_listed` unless later verified by a trusted source. AI suggestions are intentionally conservative. The dashboard is tenant-aware through the authenticated principal but has no team-management UI.

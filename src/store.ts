@@ -37,11 +37,16 @@ export interface AnalysisPayload {
   intent_category: string;
   confidence: string;
   score_breakdown: unknown;
-  log: { kind: string; status: string; provider: string; attempts: number; error_code: string | null };
+  log: { kind: string; status: string; provider: string; attempts: number; error_code: string | null; run_id?: string };
 }
 
 export interface Store {
   findUserByTokenHash(hash: string): Promise<{ userId: string; tenantId: string; role: "admin" | "member" } | null>;
+  findUserById(tenantId: string, userId: string): Promise<{ userId: string; tenantId: string; role: "admin" | "member"; disabled: boolean } | null>;
+  listUsers(tenantId: string): Promise<Array<{ id: string; email: string | null; display_name: string | null; role: "admin" | "member"; disabled_at: string | null }>>;
+  upsertUserToken(tenantId: string, userId: string, tokenHash: string, role?: "admin" | "member"): Promise<void>;
+  createUser(tenantId: string, input: { email: string; displayName: string | null; tokenHash: string; role: "admin" | "member" }): Promise<{ id: string }>;
+  disableUser(tenantId: string, userId: string): Promise<boolean>;
   insertRawLeads(tenantId: string, leads: RawLead[]): Promise<{ ids: string[]; error?: string }>;
   listLeads(tenantId: string, filters: LeadFilters): Promise<LeadPage>;
   getLead(tenantId: string, id: string): Promise<Lead | null>;
@@ -66,10 +71,14 @@ export interface Store {
   updateJob(tenantId: string, id: string, patch: Partial<Job>): Promise<void>;
   listJobs(tenantId: string, limit: number): Promise<Job[]>;
   insertFeedback(tenantId: string, feedback: Feedback): Promise<void>;
+  getLeadFeedback(tenantId: string, leadId: string): Promise<Feedback[]>;
   insertActivity(tenantId: string, activity: { lead_id: string; company_id: string | null; user_id: string; type: string; payload: Record<string, unknown> }): Promise<void>;
-  insertPrivacyRequest(tenantId: string, payload: { email: string | null; domain: string | null; reason: string; user_id: string }): Promise<void>;
+  insertPrivacyRequest(tenantId: string, payload: { email: string | null; domain: string | null; reason: string; user_id: string }): Promise<{ requestId: string; processed: boolean }>;
+  listDueJobs(tenantId: string, limit?: number): Promise<Job[]>;
+  insertAiUsage(tenantId: string, payload: Record<string, unknown>): Promise<void>;
   getStats(tenantId: string): Promise<Record<string, unknown>>;
   getMetrics(tenantId: string): Promise<Record<string, unknown>>;
+  listTenants(): Promise<Array<{ id: string }>>;
 }
 
 const first = <T>(rows: T[]): T | null => rows[0] ?? null;
@@ -89,16 +98,64 @@ export class RestStore implements Store {
   async findUserByTokenHash(hash: string) {
     const rows = await dbJson<Array<{ id: string; tenant_id: string; role: "admin" | "member" }>>(
       this.env,
-      withParams("users", [["token_hash", hash], ["select", "id,tenant_id,role"], ["limit", 1]]),
+      withParams("users", [["token_hash", hash], ["disabled_at", "is.null"], ["select", "id,tenant_id,role"], ["limit", 1]]),
       "user lookup"
     );
     const user = first(rows);
     return user ? { userId: user.id, tenantId: user.tenant_id, role: user.role } : null;
   }
 
+  async findUserById(tenantId: string, userId: string) {
+    const rows = await dbJson<Array<{ id: string; tenant_id: string; role: "admin" | "member"; disabled_at: string | null }>>(
+      this.env,
+      scoped(tenantId, "users", [["id", `eq.${enc(userId)}`], ["select", "id,tenant_id,role,disabled_at"], ["limit", 1]]),
+      "user lookup"
+    );
+    const user = first(rows);
+    return user ? { userId: user.id, tenantId: user.tenant_id, role: user.role, disabled: !!user.disabled_at } : null;
+  }
+
+  async listUsers(tenantId: string) {
+    return dbJson<Array<{ id: string; email: string | null; display_name: string | null; role: "admin" | "member"; disabled_at: string | null }>>(
+      this.env,
+      scoped(tenantId, "users", [["select", "id,email,display_name,role,disabled_at"], ["order", "created_at.asc"], ["limit", 500]]),
+      "user list"
+    );
+  }
+
+  async upsertUserToken(tenantId: string, userId: string, tokenHash: string, role: "admin" | "member" = "member") {
+    await dbEmpty(this.env, scoped(tenantId, "users", [["id", `eq.${enc(userId)}`]]), "user token update", {
+      method: "PATCH",
+      body: JSON.stringify({ tenant_id: tenantId, token_hash: tokenHash, role, disabled_at: null }),
+    });
+  }
+
+  async createUser(tenantId: string, input: { email: string; displayName: string | null; tokenHash: string; role: "admin" | "member" }) {
+    const rows = await dbRequest(this.env, "users?select=id", {
+      method: "POST",
+      prefer: "resolution=merge-duplicates,return=representation",
+      body: JSON.stringify({ tenant_id: tenantId, email: input.email, display_name: input.displayName, token_hash: input.tokenHash, role: input.role }),
+    });
+    if (!rows.ok) throw new Error(`user create status ${rows.status}`);
+    const result = await rows.json() as Array<{ id: string }>;
+    if (!result[0]) throw new Error("user create failed");
+    return { id: result[0].id };
+  }
+
+  async disableUser(tenantId: string, userId: string) {
+    const response = await dbRequest(this.env, `users?tenant_id=eq.${enc(tenantId)}&id=eq.${enc(userId)}&select=id`, {
+      method: "PATCH",
+      prefer: "return=representation",
+      body: JSON.stringify({ disabled_at: new Date().toISOString(), token_hash: null }),
+    });
+    if (!response.ok) throw new Error(`user disable status ${response.status}`);
+    const rows = await response.json() as Array<{ id: string }>;
+    return rows.length > 0;
+  }
+
   async insertRawLeads(tenantId: string, leads: RawLead[]) {
     const payload = leads.map((lead) => ({ ...lead, tenant_id: tenantId }));
-    const response = await dbRequest(this.env, "leads?on_conflict=source,external_id&select=id", {
+    const response = await dbRequest(this.env, "leads?on_conflict=tenant_id,source,external_id&select=id", {
       method: "POST",
       prefer: "resolution=ignore-duplicates,return=representation",
       body: JSON.stringify(payload),
@@ -241,10 +298,13 @@ export class RestStore implements Store {
   }
 
   async recordMerge(tenantId: string, sourceId: string, targetId: string, info: Record<string, unknown>) {
-    await dbEmpty(this.env, scoped(tenantId, "company_merges", []), "merge record", {
-      method: "POST",
-      body: JSON.stringify({ tenant_id: tenantId, source_company_id: sourceId, target_company_id: targetId, ...info }),
-    });
+    await dbRpc(this.env, "merge_company", {
+      p_tenant: tenantId,
+      p_source: sourceId,
+      p_target: targetId,
+      p_method: typeof info.match_method === "string" ? info.match_method : "unknown",
+      p_confidence: typeof info.confidence === "number" ? info.confidence : 0,
+    }, "company merge");
   }
 
   async upsertSource(tenantId: string, code: string, name: string, kind: string) {
@@ -271,10 +331,15 @@ export class RestStore implements Store {
     });
     if (!response.ok) throw new Error(`job insert status ${response.status}`);
     const rows = (await response.json()) as Job[];
-    return {
-      job: rows[0] ?? { ...job, created_at: new Date().toISOString(), updated_at: null, completed_at: null },
-      created: rows.length > 0,
-    };
+    if (rows[0]) return { job: rows[0], created: true };
+    const existing = await dbJson<Job[]>(
+      this.env,
+      scoped(tenantId, "jobs", [["idempotency_key", `eq.${enc(job.idempotency_key)}`], ["select", "*"], ["limit", 1]]),
+      "existing job lookup"
+    );
+    const jobRow = first(existing);
+    if (!jobRow) throw new Error("job idempotency lookup failed");
+    return { job: jobRow, created: false };
   }
 
   async getJob(tenantId: string, id: string) {
@@ -310,6 +375,11 @@ export class RestStore implements Store {
     });
   }
 
+  async getLeadFeedback(tenantId: string, leadId: string) {
+    const rows = await dbJson<Feedback[]>(this.env, scoped(tenantId, "feedback", [["lead_id", `eq.${enc(leadId)}`]]), "lead feedback");
+    return rows;
+  }
+
   async insertActivity(tenantId: string, activity: { lead_id: string; company_id: string | null; user_id: string; type: string; payload: Record<string, unknown> }) {
     await dbEmpty(this.env, "activities", "activity insert", {
       method: "POST",
@@ -318,9 +388,33 @@ export class RestStore implements Store {
   }
 
   async insertPrivacyRequest(tenantId: string, payload: { email: string | null; domain: string | null; reason: string; user_id: string }) {
-    await dbEmpty(this.env, "privacy_requests", "privacy request", {
+    const response = await dbRequest(this.env, "privacy_requests?select=id", {
       method: "POST",
+      prefer: "return=representation",
       body: JSON.stringify({ ...payload, tenant_id: tenantId }),
+    });
+    if (!response.ok) throw new Error(`privacy request insert status ${response.status}`);
+    const rows = await response.json() as Array<{ id: string }>;
+    const requestId = rows[0]?.id;
+    if (!requestId) throw new Error("privacy request id missing");
+    const result = await dbRpc<Array<{ processed: boolean }>>(this.env, "process_privacy_request", {
+      p_tenant: tenantId,
+      p_request_id: requestId,
+    }, "privacy request process");
+    return { requestId, processed: result[0]?.processed === true };
+  }
+
+  async listDueJobs(tenantId: string, limit = 100) {
+    return dbRpc<Job[]>(this.env, "list_due_jobs", {
+      p_tenant: tenantId,
+      p_limit: limit,
+    }, "due job list");
+  }
+
+  async insertAiUsage(tenantId: string, payload: Record<string, unknown>) {
+    await dbEmpty(this.env, "ai_usage", "AI usage record", {
+      method: "POST",
+      body: JSON.stringify({ tenant_id: tenantId, ...payload }),
     });
   }
 
@@ -332,5 +426,9 @@ export class RestStore implements Store {
   async getMetrics(tenantId: string) {
     const rows = await dbRpc<Record<string, unknown>[]>(this.env, "feedback_metrics", { p_tenant: tenantId }, "metrics");
     return first(rows) ?? {};
+  }
+
+  async listTenants() {
+    return dbJson<Array<{ id: string }>>(this.env, withParams("tenants", [["select", "id"], ["limit", 1000]]), "tenant list");
   }
 }

@@ -50,11 +50,17 @@ export async function enqueueJob(
     await env.LEAD_QUEUE.send(message);
   } catch (error) {
     await store.updateJob(input.tenantId, effectiveJobId, {
-      status: "failed",
+      status: "queue_failed",
+      publish_status: "queue_failed",
+      publish_error: error instanceof Error ? error.message.slice(0, 300) : "queue_send_failed",
       last_error: error instanceof Error ? error.name : "queue_send_failed",
     });
     throw error;
   }
+  await store.updateJob(input.tenantId, effectiveJobId, {
+    publish_status: "queue_sent",
+    published_at: new Date(nowMs).toISOString(),
+  });
   log("info", "job_enqueued", { jobId: effectiveJobId, kind: input.kind, created, tenant: input.tenantId });
   return { jobId: effectiveJobId, created };
 }
@@ -136,7 +142,7 @@ export async function processQueueBatch(
 
 export function rescheduleDueJobs(jobs: Job[], nowMs: number): Job[] {
   return jobs.filter((job) => {
-    if (job.status === "pending") return true;
+    if (job.status === "pending" || job.status === "queue_failed") return true;
     if (job.status !== "retry_scheduled" || !job.next_run_at) return false;
     return Date.parse(job.next_run_at) <= nowMs && (!job.locked_until || Date.parse(job.locked_until) <= nowMs);
   });

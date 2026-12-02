@@ -119,6 +119,7 @@ create table if not exists lead_scores (
   confidence text not null,
   conflicts jsonb not null default '[]'::jsonb,
   model_version text not null,
+  run_id text,
   created_at timestamptz not null default now()
 );
 
@@ -205,6 +206,7 @@ create table if not exists enrichment_logs (
   provider text not null default 'deterministic',
   attempts integer not null default 0,
   error_code text,
+  run_id text,
   started_at timestamptz not null default now(),
   finished_at timestamptz not null default now()
 );
@@ -312,7 +314,7 @@ begin
      set status = 'processing', locked_until = p_lock_until, updated_at = p_now
    where tenant_id = p_tenant
      and id = p_job_id
-     and status in ('pending', 'retry_scheduled')
+     and status in ('pending', 'retry_scheduled', 'queue_failed')
      and (locked_until is null or locked_until < p_now)
   returning *;
 end;
@@ -424,7 +426,7 @@ begin
      and tenant_id = p_tenant;
 
   insert into lead_scores (
-    tenant_id, lead_id, company_id, score, label, breakdown, intent_level, confidence, conflicts, model_version
+    tenant_id, lead_id, company_id, score, label, breakdown, intent_level, confidence, conflicts, model_version, run_id
   )
   values (
     p_tenant,
@@ -436,7 +438,8 @@ begin
     coalesce(nullif(v_score->>'intent_level', ''), 'unknown'),
     coalesce(nullif(v_score->>'confidence', ''), 'unknown'),
     coalesce(v_score->'conflicts', '[]'::jsonb),
-    coalesce(nullif(v_score->>'model_version', ''), 'deterministic-v2')
+    coalesce(nullif(v_score->>'model_version', ''), 'deterministic-v2'),
+    nullif(v_score->>'run_id', '')
   );
 
   insert into contacts (
@@ -479,7 +482,7 @@ begin
   where nullif(f->>'value', '') is not null;
 
   insert into enrichment_logs (
-    tenant_id, lead_id, company_id, kind, status, provider, attempts, error_code, started_at, finished_at
+    tenant_id, lead_id, company_id, kind, status, provider, attempts, error_code, run_id, started_at, finished_at
   )
   values (
     p_tenant,
@@ -490,6 +493,7 @@ begin
     coalesce(nullif(v_log->>'provider', ''), 'deterministic'),
     coalesce((v_log->>'attempts')::integer, 0),
     nullif(v_log->>'error_code', ''),
+    nullif(v_log->>'run_id', ''),
     now(),
     now()
   );
@@ -538,14 +542,14 @@ begin
     last_verified_at = excluded.last_verified_at;
 
   insert into enrichment_logs (
-    tenant_id, company_id, kind, status, provider, attempts, error_code, started_at, finished_at
+    tenant_id, company_id, kind, status, provider, attempts, error_code, run_id, started_at, finished_at
   )
   values (
     p_tenant, v_company_id, 'enrich_company',
     coalesce(nullif(v_log->>'status', ''), 'completed'),
     coalesce(nullif(v_log->>'provider', ''), 'public_website'),
     coalesce((v_log->>'attempts')::integer, 0),
-    nullif(v_log->>'error_code', ''), now(), now()
+    nullif(v_log->>'error_code', ''), nullif(v_log->>'run_id', ''), now(), now()
   );
 
   return next json_build_object('company_id', v_company_id);

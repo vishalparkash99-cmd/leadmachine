@@ -4,7 +4,7 @@ import { decode, extractMonetarySignals, extractPageFacts, extractPublicContacts
 import { classifyIntent, mergeAiIntent } from "./intent";
 import { enqueueJob } from "./jobs";
 import { domainFromEmail, domainFromUrl, isSourceHost, matchCompany, normalizeCompanyName } from "./normalize";
-import { scoreOpportunity, type ScoringSignal } from "./scoring";
+import { labelForScore, scoreOpportunity, type ScoringSignal } from "./scoring";
 import { collectAll } from "./sources";
 import type { AnalysisPayload, Store } from "./store";
 import type { CompanyFact, Contact, Job, Lead, LeadSignal } from "./types";
@@ -110,9 +110,20 @@ export async function scoreLeadJob(job: Job, deps: PipelineDeps): Promise<void> 
   await store.upsertSource(job.tenant_id, lead.source, sourceMeta.name, sourceMeta.kind);
 
   const intentBase = classifyIntent({ title, description, sourceKind: sourceMeta.kind });
-  const aiSuggestion = config.ai.enabled
-    ? (await ai.classifyIntent(`${title}\n${description}`.slice(0, 6000), config.ai))?.value ?? null
+  const aiIntentResult = config.ai.enabled
+    ? await ai.classifyIntent(`${title}\n${description}`.slice(0, 6000), config.ai)
     : null;
+  if (aiIntentResult) {
+    await store.insertAiUsage(job.tenant_id, {
+      provider: aiIntentResult.usage.provider,
+      model: aiIntentResult.usage.model,
+      prompt_tokens: aiIntentResult.usage.promptTokens,
+      completion_tokens: aiIntentResult.usage.completionTokens,
+      estimated_cost_usd: aiIntentResult.usage.estimatedCostUsd,
+      cache_hit: aiIntentResult.usage.cacheHit,
+    }).catch(() => undefined);
+  }
+  const aiSuggestion = aiIntentResult?.value ?? null;
   const intent = mergeAiIntent(intentBase, aiSuggestion, `${title}\n${description}`);
 
   const monetary = extractMonetarySignals(description);
@@ -200,7 +211,7 @@ export async function scoreLeadJob(job: Job, deps: PipelineDeps): Promise<void> 
   const resolution = await resolveCompany(deps, job.tenant_id, { name: companyName, domain, website, description: null });
   const companyId = resolution.id;
   const company = companyId ? await store.getCompany(job.tenant_id, companyId) : null;
-  const score = scoreOpportunity({
+  let score = scoreOpportunity({
     signals: scoringSignals,
     company: {
       industry: company?.industry ?? null,
@@ -218,6 +229,29 @@ export async function scoreLeadJob(job: Job, deps: PipelineDeps): Promise<void> 
     config: config.scoring,
     nowMs,
   });
+
+  const feedback = await store.getLeadFeedback(job.tenant_id, lead.id).catch(() => []);
+  const negativeTypes = new Set(["irrelevant", "incorrect_information", "not_interested"]);
+  const negative = feedback.filter((item) => negativeTypes.has(item.feedback_type));
+  if (negative.length) {
+    const penalty = Math.min(30, negative.length * 10);
+    const adjusted = Math.max(0, score.score - penalty);
+    score = {
+      ...score,
+      score: adjusted,
+      label: labelForScore(adjusted, config.scoring.thresholds),
+      conflicts: [...score.conflicts, `${negative.length} negative feedback record(s) reduce the score`],
+      breakdown: [
+        ...score.breakdown,
+        {
+          dimension: "User feedback",
+          weight: 0,
+          awarded: -penalty,
+          reasons: [{ label: "Negative feedback penalty", points: -penalty, detail: "Irrelevant or incorrect lead feedback lowers this score" }],
+        },
+      ],
+    };
+  }
 
   const signal: Omit<LeadSignal, "id" | "created_at" | "tenant_id"> = {
     lead_id: lead.id,
@@ -252,6 +286,14 @@ export async function scoreLeadJob(job: Job, deps: PipelineDeps): Promise<void> 
   if (companyId && config.ai.enabled) {
     const summary = await ai.summarize(intent.result.evidence.map((item) => item.snippet), config.ai);
     if (summary) {
+      await store.insertAiUsage(job.tenant_id, {
+        provider: summary.usage.provider,
+        model: summary.usage.model,
+        prompt_tokens: summary.usage.promptTokens,
+        completion_tokens: summary.usage.completionTokens,
+        estimated_cost_usd: summary.usage.estimatedCostUsd,
+        cache_hit: summary.usage.cacheHit,
+      }).catch(() => undefined);
       facts.push({
         tenant_id: job.tenant_id,
         company_id: companyId,
@@ -286,6 +328,7 @@ export async function scoreLeadJob(job: Job, deps: PipelineDeps): Promise<void> 
       confidence: score.confidence,
       conflicts: score.conflicts,
       model_version: "deterministic-v2",
+      run_id: job.id,
     },
     contacts,
     facts,
@@ -302,6 +345,7 @@ export async function scoreLeadJob(job: Job, deps: PipelineDeps): Promise<void> 
       provider: intent.used && config.ai.enabled ? config.ai.provider : "deterministic",
       attempts: job.attempts,
       error_code: null,
+      run_id: job.id,
     },
   };
   const result = await store.applyLeadAnalysis(job.tenant_id, payload);
@@ -393,7 +437,7 @@ export async function enrichCompanyJob(job: Job, deps: PipelineDeps): Promise<vo
     facts,
     contacts,
     last_enriched_at: timestamp,
-    log: { kind: "enrich_company", status, provider: "public_website", attempts: job.attempts, error_code: errorCode },
+    log: { kind: "enrich_company", status, provider: "public_website", attempts: job.attempts, error_code: errorCode, run_id: job.id },
   });
 
   for (const lead of context.leads.slice(0, 20)) {

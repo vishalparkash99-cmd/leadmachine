@@ -30,6 +30,7 @@ export type JobStatus =
   | "processing"
   | "completed"
   | "failed"
+  | "queue_failed"
   | "retry_scheduled"
   | "dead_letter";
 
@@ -188,6 +189,7 @@ export interface ScoreRecord {
   confidence: string;
   conflicts: string[];
   model_version: string;
+  run_id?: string;
   created_at?: string;
 }
 
@@ -207,6 +209,9 @@ export interface Job {
   created_at: string;
   updated_at: string | null;
   completed_at: string | null;
+  publish_status?: "queued" | "queue_failed" | "queue_sent" | "cancelled";
+  publish_error?: string | null;
+  published_at?: string | null;
 }
 
 export interface Feedback {

@@ -124,3 +124,22 @@ test("company enrichment uses only public website evidence", async () => {
   assert.ok(store.contacts.some((contact) => contact.email === "ops@acme.example"));
   assert.equal([...store.companies.values()][0]!.last_enriched_at, new Date(nowMs).toISOString());
 });
+
+test("the same external lead can exist independently in two tenants", async () => {
+  const store = new MemoryStore();
+  const raw = { source: "remotive", external_id: "shared-1", company: "Acme", title: "Engineer", url: null, description: "We are hiring", posted_at: null };
+  const tenantA = await store.insertRawLeads("00000000-0000-0000-0000-000000000001", [raw]);
+  const tenantB = await store.insertRawLeads("00000000-0000-0000-0000-000000000002", [raw]);
+  assert.equal(tenantA.ids.length, 1);
+  assert.equal(tenantB.ids.length, 1);
+  assert.notEqual(tenantA.ids[0], tenantB.ids[0]);
+});
+
+test("negative feedback lowers a re-score and remains explainable", async () => {
+  const env = testEnv();
+  const store = new MemoryStore([makeLead({ description: "Looking for an external development agency. Project budget: $50,000." })]);
+  await store.insertFeedback(tenantId, { tenant_id: tenantId, lead_id: "11111111-1111-4111-8111-111111111111", company_id: null, user_id: "33333333-3333-4333-8333-333333333333", feedback_type: "irrelevant", note: null });
+  await scoreLeadJob(makeJob({ payload: { rescore: true } }), { env, store, config: testConfig(env), ai: new NullAiClient(), nowMs });
+  const lead = store.leads.get("11111111-1111-4111-8111-111111111111")!;
+  assert.ok(lead.score_breakdown!.some((dimension) => dimension.reasons.some((reason) => /Negative feedback/.test(reason.label))));
+});

@@ -1,8 +1,8 @@
-import { authenticate, loginWithToken } from "./auth";
+import { authenticate, loginWithToken, sha256Hex } from "./auth";
 import { getAiClient, type AiClient } from "./ai";
 import { loadConfig, type AppConfig, type Env } from "./config";
 import { buildOpportunityView } from "./evidence";
-import { enqueueJob, processQueueBatch, type JobHandler, type QueueBatch } from "./jobs";
+import { enqueueJob, processQueueBatch, rescheduleDueJobs, type JobHandler, type QueueBatch } from "./jobs";
 import type { JobKind } from "./types";
 import { getRateLimiter, clientKey, type RateLimiter } from "./rate-limit";
 import { enrichCompanyJob, runCollection, scoreLeadJob } from "./pipeline";
@@ -44,7 +44,7 @@ const cors = (req: Request, config: AppConfig): Record<string, string> => {
   if (!origin) return { Vary: "Origin" };
   const requestOrigin = new URL(req.url).origin;
   if (origin === requestOrigin || config.corsOrigins.includes(origin)) {
-    return { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Headers": "Authorization, Content-Type", "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS", Vary: "Origin" };
+    return { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Headers": "Authorization, Content-Type", "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS", Vary: "Origin" };
   }
   return { "Access-Control-Allow-Origin": "null", Vary: "Origin" };
 };
@@ -74,8 +74,20 @@ const allowedOrigin = (req: Request, config: AppConfig): boolean => {
 
 async function authenticatePrincipal(req: Request, env: Env, deps: ResolvedDeps): Promise<Principal> {
   if (!allowedOrigin(req, deps.config)) throw new ForbiddenError("origin not allowed");
-  return authenticate(req, env, deps.config, deps.nowMs);
+  const principal = await authenticate(req, env, deps.config, deps.nowMs);
+  if (!principal.legacy) {
+    const isBootstrap = principal.userId === deps.config.bootstrapUserId && principal.tenantId === deps.config.bootstrapTenantId;
+    if (!isBootstrap) {
+      const user = await deps.store.findUserById(principal.tenantId, principal.userId);
+      if (!user || user.disabled) throw new AuthError("account disabled");
+    }
+  }
+  return principal;
 }
+
+const requireAdmin = (principal: Principal): void => {
+  if (principal.role !== "admin") throw new ForbiddenError("admin role required");
+};
 
 export async function handleRequest(req: Request, env: Env, overrides: WorkerDeps = {}): Promise<Response> {
   const deps = resolveDeps(env, overrides);
@@ -108,6 +120,7 @@ export async function handleRequest(req: Request, env: Env, overrides: WorkerDep
     }
 
     if (url.pathname === "/api/collect" && req.method === "POST") {
+      requireAdmin(principal);
       await rateLimit(deps, req, "collect", 10, 60 * 60_000);
       const result = await runCollection(deps, principal.tenantId);
       await deps.store.insertActivity(principal.tenantId, { lead_id: "00000000-0000-0000-0000-000000000000", company_id: null, user_id: principal.userId, type: "collect", payload: result as unknown as Record<string, unknown> });
@@ -115,6 +128,7 @@ export async function handleRequest(req: Request, env: Env, overrides: WorkerDep
     }
 
     if (url.pathname === "/api/reprocess" && req.method === "POST") {
+      requireAdmin(principal);
       await rateLimit(deps, req, "collect", 10, 60 * 60_000);
       const page = await deps.store.listLeads(principal.tenantId, { limit: 1000 });
       for (const lead of page.rows) {
@@ -253,6 +267,7 @@ export async function handleRequest(req: Request, env: Env, overrides: WorkerDep
 
     const companyEnrich = /^\/api\/companies\/([0-9a-f-]{36})\/enrich$/i.exec(url.pathname);
     if (companyEnrich && req.method === "POST") {
+      requireAdmin(principal);
       await rateLimit(deps, req, "collect", 10, 60 * 60_000);
       const companyId = requireUuid(companyEnrich[1], "id");
       const company = await deps.store.getCompany(principal.tenantId, companyId);
@@ -266,6 +281,31 @@ export async function handleRequest(req: Request, env: Env, overrides: WorkerDep
       return reply(req, deps.config, { queued: true, job_id: result.jobId }, 202, { ...headers, ...legacyHeader });
     }
 
+    if (url.pathname === "/api/users" && req.method === "GET") {
+      requireAdmin(principal);
+      return reply(req, deps.config, await deps.store.listUsers(principal.tenantId), 200, { ...headers, ...legacyHeader });
+    }
+
+    if (url.pathname === "/api/users" && req.method === "POST") {
+      requireAdmin(principal);
+      const body = await readJson(req, deps.config.maxBodyBytes);
+      const email = boundedString(body.email, "email", 200, true)!;
+      if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(email)) throw new ValidationError("email is invalid");
+      const displayName = boundedString(body.display_name, "display_name", 120);
+      const role = enumValue(body.role, "role", ["admin", "member"] as const, true)!;
+      const token = boundedString(body.token, "token", 512, true)!;
+      const created = await deps.store.createUser(principal.tenantId, { email, displayName, tokenHash: await sha256Hex(token), role });
+      return reply(req, deps.config, { id: created.id, token_configured: true }, 201, { ...headers, ...legacyHeader });
+    }
+
+    const disableUserRoute = /^\/api\/users\/([0-9a-f-]{36})$/.exec(url.pathname);
+    if (disableUserRoute && req.method === "DELETE") {
+      requireAdmin(principal);
+      const disabled = await deps.store.disableUser(principal.tenantId, requireUuid(disableUserRoute[1], "id"));
+      if (!disabled) throw new AppError("user not found", 404, "not_found");
+      return reply(req, deps.config, { disabled: true }, 200, { ...headers, ...legacyHeader });
+    }
+
     if (url.pathname === "/api/privacy/requests" && req.method === "POST") {
       await rateLimit(deps, req, "feedback", 30, 60 * 60_000);
       const body = await readJson(req, deps.config.maxBodyBytes);
@@ -274,8 +314,8 @@ export async function handleRequest(req: Request, env: Env, overrides: WorkerDep
       const reason = boundedString(body.reason, "reason", 2000, true)!;
       if (!email && !domain) throw new ValidationError("email or domain is required");
       if (email && !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(email)) throw new ValidationError("email is invalid");
-      await deps.store.insertPrivacyRequest(principal.tenantId, { email, domain, reason, user_id: principal.userId });
-      return reply(req, deps.config, { recorded: true }, 201, { ...headers, ...legacyHeader });
+      const result = await deps.store.insertPrivacyRequest(principal.tenantId, { email, domain, reason, user_id: principal.userId });
+      return reply(req, deps.config, { recorded: true, ...result }, 201, { ...headers, ...legacyHeader });
     }
 
     return reply(req, deps.config, { error: "not found" }, 404, headers);
@@ -308,9 +348,23 @@ export default {
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     const config = loadConfig(env);
     const store = new RestStore(env);
-    ctx.waitUntil(runCollection({ env, store, config, ai: getAiClient(env) })
-      .then((result) => log("info", "scheduled_collection", result))
-      .catch((error) => log("error", "scheduled_collection_failed", { reason: error instanceof Error ? error.name : "unknown" })));
+    ctx.waitUntil((async () => {
+      const tenants = await store.listTenants();
+      for (const tenant of tenants) {
+        await runCollection({ env, store, config, ai: getAiClient(env) }, tenant.id)
+          .then((result) => log("info", "scheduled_collection", { tenant: tenant.id, ...result }))
+          .catch((error) => log("error", "scheduled_collection_failed", { tenant: tenant.id, reason: error instanceof Error ? error.name : "unknown" }));
+        const due = await store.listDueJobs(tenant.id, 200);
+        for (const job of rescheduleDueJobs(due, Date.now())) {
+          try {
+            await env.LEAD_QUEUE.send({ jobId: job.id, kind: job.kind, tenantId: job.tenant_id, subjectId: job.subject_id, attempt: job.attempts });
+            await store.updateJob(job.tenant_id, job.id, { status: "pending", publish_status: "queue_sent", published_at: new Date().toISOString(), publish_error: null });
+          } catch (error) {
+            await store.updateJob(job.tenant_id, job.id, { status: "queue_failed", publish_status: "queue_failed", publish_error: error instanceof Error ? error.message.slice(0, 300) : "queue_send_failed" });
+          }
+        }
+      }
+    })());
   },
   async queue(batch: QueueBatch, env: Env): Promise<void> {
     const config = loadConfig(env);

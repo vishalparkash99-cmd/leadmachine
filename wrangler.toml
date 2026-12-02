@@ -31,3 +31,14 @@ head_sampling_rate = 1
 [assets]
 directory = "./public"
 run_worker_first = ["/api/*"]
+
+[ai]
+binding = "AI"
+
+[[kv_namespaces]]
+binding = "RATE_LIMIT_KV"
+id = "REPLACE_WITH_RATE_LIMIT_KV_ID"
+
+[[kv_namespaces]]
+binding = "AI_CACHE_KV"
+id = "REPLACE_WITH_AI_CACHE_KV_ID"

@@ -67,6 +67,10 @@ export function makeLead(overrides: Partial<Lead> = {}): Lead {
 }
 
 export class MemoryStore implements Store {
+  async listTenants() {
+    return [...new Set([...this.leads.values()].map((lead) => lead.tenant_id))].map((id) => ({ id }));
+  }
+
   leads = new Map<string, Lead>();
   companies = new Map<string, Company>();
   signals = new Map<string, LeadSignal>();
@@ -89,10 +93,39 @@ export class MemoryStore implements Store {
     return this.users.get(hash) ?? null;
   }
 
+  async findUserById(tenantId: string, userId: string) {
+    const entry = [...this.users.values()].find((user) => user.userId === userId && user.tenantId === tenantId);
+    return entry ? { ...entry, disabled: false } : null;
+  }
+
+  async listUsers(tenantId: string) {
+    return [...this.users.entries()].map(([hash, user]) => ({ id: user.userId, email: null, display_name: null, role: user.role, disabled_at: null })).filter((user) => {
+      const source = [...this.users.values()].find((item) => item.userId === user.id);
+      return source?.tenantId === tenantId;
+    });
+  }
+
+  async upsertUserToken(tenantId: string, userId: string, tokenHash: string, role: "admin" | "member" = "member") {
+    this.users.set(tokenHash, { userId, tenantId, role });
+  }
+
+  async createUser(tenantId: string, input: { email: string; displayName: string | null; tokenHash: string; role: "admin" | "member" }) {
+    const id = crypto.randomUUID();
+    this.users.set(input.tokenHash, { userId: id, tenantId, role: input.role });
+    return { id };
+  }
+
+  async disableUser(tenantId: string, userId: string) {
+    for (const [hash, user] of this.users) {
+      if (user.tenantId === tenantId && user.userId === userId) this.users.delete(hash);
+    }
+    return true;
+  }
+
   async insertRawLeads(tenantId: string, leads: RawLead[]) {
     const ids: string[] = [];
     for (const raw of leads) {
-      const exists = [...this.leads.values()].find((lead) => lead.source === raw.source && lead.external_id === raw.external_id);
+      const exists = [...this.leads.values()].find((lead) => lead.tenant_id === tenantId && lead.source === raw.source && lead.external_id === raw.external_id);
       if (exists) continue;
       const id = crypto.randomUUID();
       this.leads.set(id, {
@@ -262,7 +295,13 @@ export class MemoryStore implements Store {
     return company;
   }
 
-  async recordMerge() {}
+  async recordMerge(tenantId: string, sourceId: string, targetId: string) {
+    const source = this.companies.get(sourceId);
+    if (source?.tenant_id === tenantId) source.merged_into = targetId;
+    for (const lead of this.leads.values()) if (lead.tenant_id === tenantId && lead.company_id === sourceId) lead.company_id = targetId;
+    for (const fact of this.facts) if (fact.tenant_id === tenantId && fact.company_id === sourceId) fact.company_id = targetId;
+    for (const contact of this.contacts) if (contact.tenant_id === tenantId && contact.company_id === sourceId) contact.company_id = targetId;
+  }
 
   async upsertSource(tenantId: string, code: string, name: string, kind: string) {
     this.sourceUpserts.push(`${tenantId}:${code}:${name}:${kind}`);
@@ -288,7 +327,7 @@ export class MemoryStore implements Store {
 
   async claimJob(tenantId: string, id: string, nowIso: string, lockedUntil: string) {
     const job = await this.getJob(tenantId, id);
-    if (!job || !["pending", "retry_scheduled"].includes(job.status)) return null;
+    if (!job || !["pending", "retry_scheduled", "queue_failed"].includes(job.status)) return null;
     if (job.locked_until && Date.parse(job.locked_until) >= Date.parse(nowIso)) return null;
     job.status = "processing";
     job.locked_until = lockedUntil;
@@ -310,13 +349,37 @@ export class MemoryStore implements Store {
     }
   }
 
+  async getLeadFeedback(tenantId: string, leadId: string) {
+    return this.feedback.filter((item) => item.tenant_id === tenantId && item.lead_id === leadId);
+  }
+
   async insertActivity(tenantId: string, activity: { lead_id: string; company_id: string | null; user_id: string; type: string; payload: Record<string, unknown> }) {
     this.activities.push({ ...activity, tenant_id: tenantId });
   }
 
   async insertPrivacyRequest(tenantId: string, payload: { email: string | null; domain: string | null; reason: string; user_id: string }) {
+    const requestId = crypto.randomUUID();
     this.privacyRequests.push(payload);
+    if (payload.email) {
+      this.contacts = this.contacts.filter((contact) => !(contact.tenant_id === tenantId && contact.email?.toLowerCase() === payload.email?.toLowerCase()));
+    }
+    if (payload.domain) {
+      for (const lead of this.leads.values()) {
+        if (lead.tenant_id === tenantId && lead.email && lead.email.toLowerCase().split("@").pop() === payload.domain?.toLowerCase()) lead.email = null;
+      }
+    }
+    return { requestId, processed: true };
   }
+
+  async listDueJobs(tenantId: string, limit = 100) {
+    return [...this.jobs.values()].filter((job) => job.tenant_id === tenantId && (
+      job.status === "pending" ||
+      job.status === "queue_failed" ||
+      (job.status === "retry_scheduled" && !!job.next_run_at && Date.parse(job.next_run_at) <= Date.now())
+    )).slice(0, limit);
+  }
+
+  async insertAiUsage() {}
 
   async getStats(tenantId: string) {
     const rows = [...this.leads.values()].filter((lead) => lead.tenant_id === tenantId);
